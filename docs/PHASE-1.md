@@ -61,8 +61,8 @@ cd apps/backend && npm run db:migrate      # = medusa db:migrate
 npm run db:seed                            # = medusa exec ./src/scripts/seed.ts
 
 # 6. Admin user (needed to call /admin/* routes)
-npm run user:create -- -e admin@promptshop.com -p promptshop-dev-123
-#   (or: npx medusa user -e admin@promptshop.com -p promptshop-dev-123)
+npm run user:create -- -e admin@promptshop.com -p <dev-password>
+#   (or: npx medusa user -e admin@promptshop.com -p <dev-password>)
 
 # 7. Run
 npm run dev                                # server on :9000, hot reload
@@ -71,10 +71,10 @@ npm run dev                                # server on :9000, hot reload
 ## How to verify (the Phase 1 checkpoint)
 
 ```bash
-# publishable key (token) for store routes — grab from DB:
+# publishable key (token) for store routes — grab from DB (never commit it):
 docker exec promptshop-postgres psql -U postgres -d promptshop -t \
   -c "SELECT token FROM api_key WHERE title='PromptShop Publishable Key';"
-# → pk_6d95b6c10d059e2dbe0930f326d37448c0453e4d0c58affdd35937b5fde4ab79
+# → pk_<redacted — local-dev only, look it up via the query above>
 
 # 1) Store API returns real JSON products:
 curl -H "x-publishable-api-key: pk_..." http://localhost:9000/store/products
@@ -92,7 +92,7 @@ curl -X POST http://localhost:9000/admin/generate-store \
 # 4) Authenticated → stub blueprint:
 TOKEN=$(curl -s -X POST http://localhost:9000/auth/user/emailpass \
   -H "Content-Type: application/json" \
-  -d '{"email":"admin@promptshop.com","password":"promptshop-dev-123"}' \
+  -d '{"email":"admin@promptshop.com","password":"<dev-password>"}' \
   | jq -r .token)
 curl -X POST http://localhost:9000/admin/generate-store \
   -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \

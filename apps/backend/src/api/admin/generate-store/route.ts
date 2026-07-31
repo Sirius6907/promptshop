@@ -2,14 +2,31 @@ import type {
   AuthenticatedMedusaRequest,
   MedusaResponse,
 } from "@medusajs/framework/http"
+import {
+  ContainerRegistrationKeys,
+  Modules,
+  ProductStatus,
+} from "@medusajs/framework/utils"
+import {
+  createInventoryLevelsWorkflow,
+  createProductsWorkflow,
+  createPromotionsWorkflow,
+  deleteProductsWorkflow,
+  deletePromotionsWorkflow,
+  updateStoresWorkflow,
+} from "@medusajs/medusa/core-flows"
+import { generateStore } from "../../../lib/generate-store"
+import { randomBytes } from "node:crypto"
 
 /**
  * POST /admin/generate-store
  *
- * Phase 1 stub: accepts a business description and returns a hardcoded
- * storefront blueprint. Phase 2 will replace the hardcoded payload with
- * real AI orchestrator fan-out (brand agent, product agent, promo agent)
- * writing into Medusa via the Admin API.
+ * User sentence in → AI orchestrator fan-out → persisted storefront data:
+ *  1. generateStore() runs brand/product/promo agents in parallel (Anthropic)
+ *  2. wipes previous demo products + promo codes for a clean demo
+ *  3. saves brand identity in the store's metadata (retrievable via admin)
+ *  4. creates the 3 products (USD pricing, placeholder images, inventory)
+ *  5. creates the promo code as a Medusa promotion
  *
  * Protected by default (route lives under the /admin prefix).
  *
@@ -19,44 +36,176 @@ export const POST = async (
   req: AuthenticatedMedusaRequest<{ businessDescription?: string }>,
   res: MedusaResponse
 ) => {
-  const { businessDescription } = req.body ?? {}
+  const container = req.scope
+  const logger = container.resolve(ContainerRegistrationKeys.LOGGER)
 
-  // TODO(phase-2): fan out to AI sub-agents and persist via Admin API.
-  // For now, return a deterministic blueprint so the contract is testable.
-  res.status(200).json({
-    brandName: "Candle & Co.",
-    tagline: "Hand-poured candles for slow evenings",
-    colors: {
-      primary: "#1F2937",
-      secondary: "#F59E0B",
-    },
-    products: [
-      {
-        title: "Amber Nocturne Candle",
-        description:
-          "A hand-poured soy wax candle with warm amber, smoked vanilla, and a whisper of sandalwood. Burns for 45 hours and ships in plastic-free packaging.",
-        price: 2400,
-        image_url:
-          "https://images.unsplash.com/photo-1603006905003-be475563bc59?w=800&q=80",
+  const { businessDescription } = req.body ?? {}
+  if (
+    typeof businessDescription !== "string" ||
+    businessDescription.trim().length === 0
+  ) {
+    return res.status(400).json({
+      message: "businessDescription (non-empty string) is required",
+    })
+  }
+
+  try {
+    // --- 1. AI orchestrator: 3 parallel sub-agents -------------------------
+    logger.info(
+      `[generate-store] orchestrating AI agents for: "${businessDescription}"`
+    )
+    const blueprint = await generateStore(businessDescription.trim())
+
+    // --- 2. Clean slate: remove previous demo products + promos ------------
+    const productModuleService = container.resolve(Modules.PRODUCT)
+    const existingProducts = await productModuleService.listProducts(
+      {},
+      { select: ["id"] }
+    )
+    if (existingProducts.length > 0) {
+      await deleteProductsWorkflow(container).run({
+        input: { ids: existingProducts.map((p) => p.id) },
+      })
+      logger.info(`[generate-store] removed ${existingProducts.length} previous product(s)`)
+    }
+
+    const promotionModuleService = container.resolve(Modules.PROMOTION)
+    const existingPromotions = await promotionModuleService.listPromotions({})
+    if (existingPromotions.length > 0) {
+      await deletePromotionsWorkflow(container).run({
+        input: { ids: existingPromotions.map((p) => p.id) },
+      })
+      logger.info(`[generate-store] removed ${existingPromotions.length} previous promotion(s)`)
+    }
+
+    // --- 3. Persist brand identity in default store metadata ----------------
+    const storeModuleService = container.resolve(Modules.STORE)
+    const [store] = await storeModuleService.listStores({}, { take: 1 })
+    await updateStoresWorkflow(container).run({
+      input: {
+        selector: { id: store.id },
+        update: {
+          metadata: {
+            promptshop_brand: {
+              name: blueprint.brandName,
+              tagline: blueprint.tagline,
+              colors: blueprint.colors,
+              generated_at: new Date().toISOString(),
+            },
+          },
+        },
       },
-      {
-        title: "Lavender Field Candle",
-        description:
-          "French lavender and white tea in a reusable glass jar. Calming, clean-burning, and made in small batches with cotton wicks.",
-        price: 2800,
-        image_url:
-          "https://images.unsplash.com/photo-1602874801007-bd458bb1b8b6?w=800&q=80",
+    })
+    logger.info(`[generate-store] brand "${blueprint.brandName}" saved to store metadata`)
+
+    // --- 4. Create the 3 products -------------------------------------------
+    const salesChannelModuleService = container.resolve(Modules.SALES_CHANNEL)
+    const [defaultSalesChannel] =
+      await salesChannelModuleService.listSalesChannels({
+        name: "Default Sales Channel",
+      })
+
+    const query = container.resolve(ContainerRegistrationKeys.QUERY)
+    const { data: shippingProfiles } = await query.graph({
+      entity: "shipping_profile",
+      fields: ["id"],
+    })
+
+    const runSuffix = randomBytes(4).toString("hex")
+    const productsData = blueprint.products.map((p) => ({
+      title: p.title,
+      handle: `${slugify(p.title)}-${runSuffix}`,
+      description: p.description,
+      status: ProductStatus.PUBLISHED,
+      shipping_profile_id: shippingProfiles[0].id,
+      images: [
+        {
+          url: `https://picsum.photos/seed/${slugify(p.title)}-${runSuffix}/800/800`,
+        },
+      ],
+      options: [{ title: "Default", values: ["Default"] }],
+      variants: [
+        {
+          title: "Default",
+          options: { Default: "Default" },
+          prices: [{ currency_code: "usd", amount: p.priceCents }],
+        },
+      ],
+      sales_channels: [{ id: defaultSalesChannel.id }],
+    }))
+
+    const { result: createdProducts } = await createProductsWorkflow(
+      container
+    ).run({ input: { products: productsData } })
+    logger.info(`[generate-store] created ${createdProducts.length} products`)
+
+    // Stock the variants so checkout works
+    const { data: stockLocations } = await query.graph({
+      entity: "stock_location",
+      fields: ["id"],
+    })
+    const { data: inventoryItems } = await query.graph({
+      entity: "inventory_item",
+      fields: ["id"],
+    })
+    await createInventoryLevelsWorkflow(container).run({
+      input: {
+        inventory_levels: inventoryItems.map((item) => ({
+          location_id: stockLocations[0].id,
+          stocked_quantity: 1000,
+          inventory_item_id: item.id,
+        })),
       },
-      {
-        title: "Midnight Cedar Diffuser",
-        description:
-          "Cedarwood, vetiver, and bergamot reed diffuser that gently scents a room for up to 12 weeks. No flame, no fuss.",
-        price: 3200,
-        image_url:
-          "https://images.unsplash.com/photo-1519710164239-da123dc03ef4?w=800&q=80",
+    })
+    logger.info(`[generate-store] stocked ${inventoryItems.length} inventory items`)
+
+    // --- 5. Promo code as a Medusa promotion --------------------------------
+    await createPromotionsWorkflow(container).run({
+      input: {
+        promotionsData: [
+          {
+            code: blueprint.promoCode,
+            type: "standard",
+            status: "active",
+            application_method: {
+              type: "percentage",
+              target_type: "order",
+              value: blueprint.percentOff,
+            },
+          },
+        ],
       },
-    ],
-    promoCode: "WELCOME10",
-    receivedDescription: businessDescription ?? null,
-  })
+    })
+    logger.info(
+      `[generate-store] promo ${blueprint.promoCode} (${blueprint.percentOff}% off) created`
+    )
+
+    res.status(201).json({
+      brandName: blueprint.brandName,
+      tagline: blueprint.tagline,
+      colors: blueprint.colors,
+      promoCode: blueprint.promoCode,
+      percentOff: blueprint.percentOff,
+      products: createdProducts.map((p) => ({
+        id: p.id,
+        title: p.title,
+        description: p.description,
+        price: p.variants?.[0]?.prices?.[0]?.amount ?? null,
+        image_url: p.images?.[0]?.url ?? null,
+      })),
+      generatedAt: new Date().toISOString(),
+    })
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err)
+    logger.error(`[generate-store] failed: ${message}`)
+    res.status(500).json({ message })
+  }
+}
+
+function slugify(input: string): string {
+  return input
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 60)
 }
