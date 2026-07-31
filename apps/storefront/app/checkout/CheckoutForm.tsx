@@ -197,7 +197,13 @@ function StripeStep({
         onError(error.message ?? "Payment failed")
         return
       }
-      if (paymentIntent?.status !== "succeeded") {
+      // Medusa's Stripe provider uses manual capture: a successful card
+      // confirm returns "requires_capture" (authorized, captured on
+      // fulfillment/admin). Treat both as success.
+      if (
+        paymentIntent?.status !== "succeeded" &&
+        paymentIntent?.status !== "requires_capture"
+      ) {
         onError(`Payment not confirmed (status: ${paymentIntent?.status ?? "unknown"})`)
         return
       }

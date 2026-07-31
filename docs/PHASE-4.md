@@ -39,6 +39,31 @@ Registered Stripe provider IDs (verified): `pp_stripe`, `pp_stripe-bancontact`, 
   → /order/{id} confirmation page (order number + items + total)
 ```
 
+## ✅ VERIFIED LIVE with real test keys (2026-07-31 21:41+)
+
+Keys wired from `stripe-keys.txt` (backend: STRIPE_SECRET_KEY/STRIPE_WEBHOOK_SECRET,
+storefront: STRIPE_PUBLISHABLE_KEY). Full card flow executed against the real Stripe API
+(simulating the browser Payment Element: tok_visa = 4242 4242 4242 4242):
+
+```
+1. cart + address + Standard Shipping (US)
+2. payment session (pp_stripe) → client_secret pi_3TzJ8A…
+3. card confirm (4242) → requires_capture   ← manual-capture provider, normal
+4. cart complete → ORDER order_01KYWFFMF7E4YM9DZDEB3ZGWET (display #2)
+```
+
+Admin API verification (NOT just UI):
+```
+order: order_01KYWFFMF7E4YM9DZDEB3ZGWET | display #2 | status: pending | payment_status: AUTHORIZED
+line items: Heritage Aromatherapy Candle Trio × 2 @ 4200 = 8400c
+payment: pp_stripe session → status: authorized   total: 8900c ($89.00)
+```
+
+**Important behavior:** Medusa's Stripe provider uses **manual capture** — the card confirm
+returns `requires_capture` (funds authorized, captured later on fulfillment/admin capture).
+`CheckoutForm.tsx` treats `requires_capture` as success; the cart-complete step authorizes
+the session → order payment_status `authorized`. This is the designed Medusa flow.
+
 ## Env vars you must set
 
 ```bash
