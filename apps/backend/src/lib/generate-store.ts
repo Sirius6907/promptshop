@@ -2,15 +2,14 @@
  * PromptShop AI orchestrator.
  *
  * Takes one business description sentence and fans out to three parallel
- * Anthropic Claude sub-agent calls (brand, product, promo), each returning
- * STRICT JSON. All three run concurrently via Promise.all — the timing logs
- * prove parallelism.
+ * sub-agent calls (brand, product, promo) against an OpenAI-compatible
+ * chat completions endpoint, each returning STRICT JSON. All three run
+ * concurrently via Promise.all — the timing logs prove parallelism.
  *
- * Env vars:
- *   ANTHROPIC_API_KEY   (required)  Anthropic API key
- *   ANTHROPIC_MODEL     (optional)  model id, default "claude-sonnet-5"
- *   ANTHROPIC_MAX_TOKENS (optional) default 2048
- *   ANTHROPIC_BASE_URL  (optional)  API override, default https://api.anthropic.com/v1/messages
+ * Env vars (all required):
+ *   OPENAI_BASE_URL   e.g. https://my-proxy.example.com/v1  (no trailing slash needed)
+ *   OPENAI_API_KEY    Bearer token for the endpoint
+ *   OPENAI_MODEL      your model name — read from env, never hardcoded
  */
 
 export type BrandResult = {
@@ -40,58 +39,64 @@ export type StoreBlueprint = {
   percentOff: number
 }
 
-const ANTHROPIC_API_URL =
-  process.env.ANTHROPIC_BASE_URL ?? "https://api.anthropic.com/v1/messages"
-const ANTHROPIC_MODEL = process.env.ANTHROPIC_MODEL ?? "claude-sonnet-5"
-const ANTHROPIC_MAX_TOKENS = parseInt(
-  process.env.ANTHROPIC_MAX_TOKENS ?? "2048",
-  10
-)
-
 const log = (agentName: string, message: string) =>
   console.log(`[generate-store] [${agentName}] ${message}`)
 
-/** Single raw call to the Anthropic Messages API. Returns the text content. */
-async function callClaude(
+/** Returns the list of missing required env vars (empty when all present). */
+function missingEnvVars(): string[] {
+  const missing: string[] = []
+  if (!process.env.OPENAI_API_KEY) missing.push("OPENAI_API_KEY")
+  if (!process.env.OPENAI_BASE_URL) missing.push("OPENAI_BASE_URL")
+  if (!process.env.OPENAI_MODEL) missing.push("OPENAI_MODEL")
+  return missing
+}
+
+function envError(): Error {
+  return new Error(
+    `Missing env var(s): ${missingEnvVars().join(", ")}. ` +
+      "Add them to apps/backend/.env before using /admin/generate-store."
+  )
+}
+
+/** Single raw call to the OpenAI-compatible chat completions endpoint. */
+async function callChatCompletions(
   agentName: string,
   system: string,
   userContent: string
 ): Promise<string> {
-  const apiKey = process.env.ANTHROPIC_API_KEY
-  if (!apiKey) {
-    throw new Error(
-      "ANTHROPIC_API_KEY is not set. Add it to apps/backend/.env before using /admin/generate-store."
-    )
-  }
+  if (missingEnvVars().length > 0) throw envError()
 
-  const res = await fetch(ANTHROPIC_API_URL, {
+  const url = `${process.env.OPENAI_BASE_URL!.replace(/\/+$/, "")}/chat/completions`
+
+  const res = await fetch(url, {
     method: "POST",
     headers: {
       "content-type": "application/json",
-      "x-api-key": apiKey,
-      "anthropic-version": "2023-06-01",
+      authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
     },
     body: JSON.stringify({
-      model: ANTHROPIC_MODEL,
-      max_tokens: ANTHROPIC_MAX_TOKENS,
-      system,
-      messages: [{ role: "user", content: userContent }],
+      model: process.env.OPENAI_MODEL,
+      messages: [
+        { role: "system", content: system },
+        { role: "user", content: userContent },
+      ],
+      temperature: 0.7,
     }),
   })
 
   if (!res.ok) {
     const body = await res.text().catch(() => "")
     throw new Error(
-      `Anthropic API error ${res.status} for ${agentName}: ${body.slice(0, 300)}`
+      `Chat completions API error ${res.status} for ${agentName}: ${body.slice(0, 300)}`
     )
   }
 
   const data = (await res.json()) as {
-    content?: { type: string; text?: string }[]
+    choices?: { message?: { content?: string } }[]
   }
-  const text = data.content?.find((c) => c.type === "text")?.text
+  const text = data.choices?.[0]?.message?.content
   if (!text) {
-    throw new Error(`Anthropic returned no text content for ${agentName}`)
+    throw new Error(`Chat completions returned no content for ${agentName}`)
   }
   return text
 }
@@ -107,7 +112,7 @@ function parseJson<T>(raw: string): T {
 
 /**
  * One agent call with the strict-JSON contract:
- *  - call model with the system prompt
+ *  - call the model with the system prompt
  *  - JSON.parse the output (shape-validated per agent)
  *  - on failure, retry ONCE with a hard JSON reminder
  *  - on second failure, throw an error naming the agent
@@ -124,7 +129,7 @@ async function callAgentStrict<T>(
 
   const attempt = async (reminder: string | null): Promise<T> => {
     const system = reminder ? `${systemPrompt}\n\n${reminder}` : systemPrompt
-    const text = await callClaude(agentName, system, userContent)
+    const text = await callChatCompletions(agentName, system, userContent)
     // JSON.parse failure OR contract mismatch counts as an invalid response
     return validate(parseJson<T>(text))
   }
@@ -250,11 +255,7 @@ Rules:
 export async function generateStore(
   businessDescription: string
 ): Promise<StoreBlueprint> {
-  if (!process.env.ANTHROPIC_API_KEY) {
-    throw new Error(
-      "ANTHROPIC_API_KEY is not set. Add it to apps/backend/.env before using /admin/generate-store."
-    )
-  }
+  if (missingEnvVars().length > 0) throw envError()
 
   log("orchestrator", `firing 3 sub-agents in parallel for: "${businessDescription}"`)
 

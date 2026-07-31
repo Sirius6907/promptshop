@@ -22,7 +22,7 @@ import { randomBytes } from "node:crypto"
  * POST /admin/generate-store
  *
  * User sentence in → AI orchestrator fan-out → persisted storefront data:
- *  1. generateStore() runs brand/product/promo agents in parallel (Anthropic)
+ *  1. generateStore() runs brand/product/promo agents in parallel (OpenAI-compatible endpoint)
  *  2. wipes previous demo products + promo codes for a clean demo
  *  3. saves brand identity in the store's metadata (retrievable via admin)
  *  4. creates the 3 products (USD pricing, placeholder images, inventory)

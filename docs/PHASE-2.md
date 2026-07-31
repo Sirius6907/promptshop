@@ -1,6 +1,6 @@
 # PromptShop — Phase 2: AI Orchestrator (live AI-generated storefront data)
 
-> Status: ✅ CODE COMPLETE — awaits your `ANTHROPIC_API_KEY` for the live happy-path test
+> Status: ✅ CODE COMPLETE — awaits your `OPENAI_API_KEY` + `OPENAI_BASE_URL` + `OPENAI_MODEL` for the live happy-path test
 
 ## What was built
 
@@ -13,7 +13,7 @@ apps/backend/src/
 
 ### 1. `src/lib/generate-store.ts` — the orchestrator
 
-`generateStore(businessDescription)` fans out to **3 Anthropic Messages API calls in parallel** (`Promise.all`):
+`generateStore(businessDescription)` fans out to **3 parallel agent calls** (`Promise.all`) against an **OpenAI-compatible chat completions endpoint** (`POST {OPENAI_BASE_URL}/chat/completions`):
 
 | Agent | Returns (strict JSON) |
 |---|---|
@@ -26,14 +26,14 @@ Per the spec:
 - **Retry-once** on invalid JSON / contract mismatch, with the exact reminder: `"Your last response was not valid JSON. Return ONLY the JSON object, nothing else."`
 - **Double failure** → `throw new Error("[<agentName>] failed twice: …")`
 - **Parallelism proof**: every agent logs `start=ISO`, `end=ISO`, `duration=ms`. Verified live — all 3 `start` timestamps were identical to the millisecond.
-- Model: `ANTHROPIC_MODEL` env var, default **`claude-sonnet-5`** (current official model; `claude-sonnet-4-6` no longer exists in Anthropic's lineup as of 2026-07 — verified against docs.anthropic.com).
+- Model: `OPENAI_MODEL` env var — read from env, never hardcoded. Works with any OpenAI-compatible proxy.
 
 ### 2. `route.ts` — full pipeline
 
 `POST /admin/generate-store` with `{businessDescription}` now:
 
 1. Validates body → `400` if missing/empty
-2. **Fails fast** if `ANTHROPIC_API_KEY` missing (no DB writes happen)
+2. **Fails fast** if `OPENAI_API_KEY` / `OPENAI_BASE_URL` / `OPENAI_MODEL` missing (no DB writes happen)
 3. Calls `generateStore()` — if any agent fails twice, `500` with agent-named error, **DB untouched**
 4. Deletes previous demo products (`deleteProductsWorkflow`) + promotions (`deletePromotionsWorkflow`) for a clean demo
 5. Saves brand identity in the default store's `metadata.promptshop_brand` (`updateStoresWorkflow`) — retrievable via Admin API
@@ -48,10 +48,9 @@ Spec said "write via the Admin SDK". I used **core workflows + container service
 ## Env vars you must set (in `apps/backend/.env`)
 
 ```bash
-ANTHROPIC_API_KEY=sk-ant-...        # REQUIRED — from https://console.anthropic.com
-ANTHROPIC_MODEL=claude-sonnet-5     # optional — default already set
-ANTHROPIC_MAX_TOKENS=2048           # optional — default already set
-ANTHROPIC_BASE_URL=                 # optional — only for API proxy/testing
+OPENAI_BASE_URL=***        # REQUIRED — your proxy, e.g. https://my-proxy.example.com/v1
+OPENAI_API_KEY=***          # REQUIRED — Bearer token for the proxy
+OPENAI_MODEL=your-model-name # REQUIRED — your custom model name (nothing hardcoded in code)
 ```
 
 `.env` is gitignored. `.env.template` has placeholders (safe to commit).
@@ -95,7 +94,7 @@ curl -H "Authorization: Bearer $TOKEN" http://localhost:9000/admin/promotions
 |---|---|
 | POST no body | `400 businessDescription required` ✅ |
 | POST empty description | `400` ✅ |
-| POST without key | `500 ANTHROPIC_API_KEY is not set…` (fail-fast, clean) ✅ |
+| POST without key | `500 Missing env var(s): OPENAI_API_KEY, …` (fail-fast, clean) ✅ |
 | DB untouched on failure | products=4, promotions=0 ✅ |
 | Parallel logging | 3 identical `start=` timestamps ✅ |
 | Template products wiped before write | wired via `deleteProductsWorkflow` ✅ |
