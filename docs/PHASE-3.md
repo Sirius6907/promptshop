@@ -76,17 +76,20 @@ Cart POST:  cart_01KYW8ZBC1TFNYAR2BDR1ACKDJ, 3 × $42 → total 12600 ($126.00),
 Cart GET:   same cart returned, qty 3, total $126.00
 ```
 
-## ⚠️ One backend constraint found (Phase 3 is read-only — nothing changed)
+## ✅ Brand route — added & live (approved 20:02 IST)
 
-**Medusa 2.18's public Store API has no `/store` endpoint** (GET /store → 404) — store
-metadata (where Phase 2 writes `promptshop_brand`) is admin-only. The hero therefore
-currently uses the fallback brand (PromptShop / amber) via `lib/brand.ts`.
+`GET /store/brand` (read-only, additive) now serves the Phase 2 brand from store metadata
+through the public Store API — key-protected like every other store route (400 without
+`x-publishable-api-key`). `lib/brand.ts` calls it first, falls back to `/store?fields=metadata`
+(future Medusa), then to the neutral theme.
 
-To render the REAL generated brand, a 15-line read-only Store API route is needed in the
-backend (Phase 2/3 keep the orchestrator untouched — this is a pure GET):
+Verified: hero shows **Hearth & Hand** / "Hand-poured soy, gentle on the planet." with
+`--brand-primary:#B08968; --brand-secondary:#3A5A40` on `<html>`.
+
+The route (in case it needs re-creating):
 
 ```ts
-// apps/backend/src/api/store/brand/route.ts (if you approve)
+// apps/backend/src/api/store/brand/route.ts (LIVE — added 2026-07-31)
 import type { MedusaRequest, MedusaResponse } from "@medusajs/framework/http"
 import { ContainerRegistrationKeys, Modules } from "@medusajs/framework/utils"
 
