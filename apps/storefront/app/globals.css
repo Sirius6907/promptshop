@@ -1,0 +1,10 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Brand theme defaults — overridden at runtime by store metadata colors
+   (set on <html> as --brand-primary / --brand-secondary). */
+:root {
+  --brand-primary: #111827;
+  --brand-secondary: #f59e0b;
+}
