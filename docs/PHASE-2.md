@@ -88,15 +88,25 @@ curl -H "Authorization: Bearer $TOKEN" http://localhost:9000/admin/promotions
 # 6) run it again with a different sentence — old products/promos get wiped first
 ```
 
-## Already verified (no key needed)
+## Verified (live, against your real proxy)
 
 | Test | Result |
 |---|---|
 | POST no body | `400 businessDescription required` ✅ |
 | POST empty description | `400` ✅ |
-| POST without key | `500 Missing env var(s): OPENAI_API_KEY, …` (fail-fast, clean) ✅ |
-| DB untouched on failure | products=4, promotions=0 ✅ |
+| POST without env vars | `500 Missing env var(s): OPENAI_API_KEY, …` (fail-fast, clean) ✅ |
+| Proxy appends `data: [DONE]` after JSON body | handled — body parsed via tolerant JSON extraction ✅ |
+| Intermittent proxy 504 | auto-retried with backoff (3 API attempts) ✅ |
+| Model outputs wrong JSON shape | validator caught it, retry-once with reminder ✅ |
 | Parallel logging | 3 identical `start=` timestamps ✅ |
+| Full happy path | **HTTP 201** — 3 products in Store API (USD cents), brand in store metadata, promo active ✅ |
+
+## Model choice matters (found in testing)
+
+The first configured model (`oc/mimo-v2.5-free`, a reasoning model) **cannot** finish the product agent's
+150–200 word × 3 prompt inside the proxy's function-invocation timeout — it 504s every time.
+`oc/deepseek-v4-flash-free` completes the same prompt in ~13s with clean output and is what the live
+happy path was verified with. If you swap models, prefer fast/non-reasoning ones for this workload.
 | Template products wiped before write | wired via `deleteProductsWorkflow` ✅ |
 
 ## Phase 3 hook

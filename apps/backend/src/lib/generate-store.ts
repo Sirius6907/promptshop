@@ -42,6 +42,13 @@ export type StoreBlueprint = {
 const log = (agentName: string, message: string) =>
   console.log(`[generate-store] [${agentName}] ${message}`)
 
+/**
+ * Errors that must NOT trigger the JSON retry: env misconfiguration or
+ * upstream API/network failures (retrying those with a "return ONLY JSON"
+ * reminder is pointless and doubles latency).
+ */
+class NonRetryableError extends Error {}
+
 /** Returns the list of missing required env vars (empty when all present). */
 function missingEnvVars(): string[] {
   const missing: string[] = []
@@ -52,7 +59,7 @@ function missingEnvVars(): string[] {
 }
 
 function envError(): Error {
-  return new Error(
+  return new NonRetryableError(
     `Missing env var(s): ${missingEnvVars().join(", ")}. ` +
       "Add them to apps/backend/.env before using /admin/generate-store."
   )
@@ -67,47 +74,113 @@ async function callChatCompletions(
   if (missingEnvVars().length > 0) throw envError()
 
   const url = `${process.env.OPENAI_BASE_URL!.replace(/\/+$/, "")}/chat/completions`
-
-  const res = await fetch(url, {
-    method: "POST",
-    headers: {
-      "content-type": "application/json",
-      authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
-    },
-    body: JSON.stringify({
-      model: process.env.OPENAI_MODEL,
-      messages: [
-        { role: "system", content: system },
-        { role: "user", content: userContent },
-      ],
-      temperature: 0.7,
-    }),
+  const payload = JSON.stringify({
+    model: process.env.OPENAI_MODEL,
+    messages: [
+      { role: "system", content: system },
+      { role: "user", content: userContent },
+    ],
+    temperature: 0.7,
   })
 
-  if (!res.ok) {
+  // Transient upstream failures (5xx/429/network) get bounded retries with
+  // backoff — separate from the JSON retry-once in callAgentStrict. Real
+  // proxy timeouts are intermittent; a fresh attempt usually succeeds.
+  const MAX_API_ATTEMPTS = 3
+  for (let attempt = 1; attempt <= MAX_API_ATTEMPTS; attempt++) {
+    let res: Response
+    try {
+      res = await fetch(url, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
+        },
+        body: payload,
+      })
+    } catch (err) {
+      if (attempt < MAX_API_ATTEMPTS) {
+        log(
+          agentName,
+          `network error (attempt ${attempt}/${MAX_API_ATTEMPTS}), retrying in ${1500 * attempt}ms`
+        )
+        await new Promise((r) => setTimeout(r, 1500 * attempt))
+        continue
+      }
+      throw new NonRetryableError(
+        `Network error calling chat completions for ${agentName}: ${err instanceof Error ? err.message : String(err)}`
+      )
+    }
+
+    if (res.ok) {
+      // The proxy may append trailing bytes after the JSON body (e.g. an SSE
+      // "data: [DONE]" marker) — read as text and extract the JSON envelope.
+      const data = parseJson<{
+        choices?: { message?: { content?: string } }[]
+      }>(await res.text())
+      const text = data.choices?.[0]?.message?.content
+      if (!text) {
+        throw new Error(`Chat completions returned no content for ${agentName}`)
+      }
+      return text
+    }
+
     const body = await res.text().catch(() => "")
-    throw new Error(
+    if (attempt < MAX_API_ATTEMPTS && (res.status === 429 || res.status >= 500)) {
+      log(
+        agentName,
+        `API ${res.status} (attempt ${attempt}/${MAX_API_ATTEMPTS}), retrying in ${1500 * attempt}ms`
+      )
+      await new Promise((r) => setTimeout(r, 1500 * attempt))
+      continue
+    }
+    throw new NonRetryableError(
       `Chat completions API error ${res.status} for ${agentName}: ${body.slice(0, 300)}`
     )
   }
 
-  const data = (await res.json()) as {
-    choices?: { message?: { content?: string } }[]
-  }
-  const text = data.choices?.[0]?.message?.content
-  if (!text) {
-    throw new Error(`Chat completions returned no content for ${agentName}`)
-  }
-  return text
+  // Unreachable — every path above either returns or throws.
+  throw new NonRetryableError(`chat completions call failed for ${agentName}`)
 }
 
-/** Parse model output as JSON, tolerating accidental markdown fences. */
+/** Parse model output as JSON, tolerating markdown fences AND trailing prose. */
 function parseJson<T>(raw: string): T {
   const cleaned = raw
     .trim()
     .replace(/^```(?:json)?\s*/i, "")
     .replace(/\s*```$/, "")
-  return JSON.parse(cleaned) as T
+  try {
+    return JSON.parse(cleaned) as T
+  } catch {
+    // fall through to extraction
+  }
+  // Some models append prose after the JSON — extract the first balanced
+  // JSON value ({...} or [...]) and parse just that.
+  const start = cleaned.search(/[[{]/)
+  if (start === -1) {
+    throw new SyntaxError("no JSON object or array found in model output")
+  }
+  let depth = 0
+  let inString = false
+  let escaped = false
+  for (let i = start; i < cleaned.length; i++) {
+    const ch = cleaned[i]
+    if (inString) {
+      if (escaped) escaped = false
+      else if (ch === "\\") escaped = true
+      else if (ch === '"') inString = false
+      continue
+    }
+    if (ch === '"') inString = true
+    else if (ch === "{" || ch === "[") depth++
+    else if (ch === "}" || ch === "]") {
+      depth--
+      if (depth === 0) {
+        return JSON.parse(cleaned.slice(start, i + 1)) as T
+      }
+    }
+  }
+  throw new SyntaxError("unbalanced JSON in model output")
 }
 
 /**
@@ -142,6 +215,11 @@ async function callAgentStrict<T>(
     )
     return result
   } catch (firstErr) {
+    // API/env/network failures: fail fast — the JSON retry only helps with
+    // malformed model output, not upstream errors.
+    if (firstErr instanceof NonRetryableError) {
+      throw new Error(`[${agentName}] failed: ${firstErr.message}`)
+    }
     log(
       agentName,
       `attempt 1 invalid: ${firstErr instanceof Error ? firstErr.message : String(firstErr)}`
