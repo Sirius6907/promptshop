@@ -31,6 +31,8 @@ coverage
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
+*.log
+*.err.log
 
 # Local env files
 **/.env
