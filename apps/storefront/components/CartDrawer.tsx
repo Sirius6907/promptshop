@@ -140,12 +140,13 @@ export function CartDrawer() {
               {formatPrice(total, currency)}
             </span>
           </div>
-          <button
-            type="button"
-            className="w-full rounded-lg bg-[var(--brand-primary)] px-4 py-3 text-sm font-semibold text-white transition hover:opacity-90"
+          <Link
+            href="/checkout"
+            onClick={() => setOpen(false)}
+            className="block w-full rounded-lg bg-[var(--brand-primary)] px-4 py-3 text-center text-sm font-semibold text-white transition hover:opacity-90"
           >
-            Checkout (Stripe — Phase 4)
-          </button>
+            Checkout
+          </Link>
         </div>
       </div>
     </div>

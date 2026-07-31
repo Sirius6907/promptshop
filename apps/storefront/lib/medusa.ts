@@ -139,3 +139,120 @@ export async function getCart(cartId: string): Promise<MedusaCart> {
   )
   return data.cart
 }
+
+// ---- Phase 4: checkout helpers -------------------------------------------
+
+export type ShippingAddress = {
+  first_name: string
+  last_name: string
+  address_1: string
+  city: string
+  postal_code: string
+  country_code: string
+}
+
+export type ShippingOption = {
+  id: string
+  name: string
+}
+
+export type PaymentSession = {
+  id: string
+  provider_id: string
+  status: string
+  data?: Record<string, unknown> & { client_secret?: string }
+}
+
+export type Order = {
+  id: string
+  display_id: number
+  status: string
+  total: number
+  currency_code: string
+  items: {
+    id: string
+    title: string
+    quantity: number
+    unit_price: number
+    total: number
+  }[]
+  shipping_address?: {
+    first_name?: string
+    last_name?: string
+    city?: string
+  }
+}
+
+export async function updateCartAddress(
+  cartId: string,
+  shippingAddress: ShippingAddress
+): Promise<void> {
+  await medusaFetch(`/store/carts/${cartId}`, {
+    method: "POST",
+    body: JSON.stringify({ shipping_address: shippingAddress }),
+  })
+}
+
+export async function listShippingOptions(
+  cartId: string
+): Promise<ShippingOption[]> {
+  const data = await medusaFetch<{ shipping_options: ShippingOption[] }>(
+    `/store/shipping-options?cart_id=${cartId}`
+  )
+  return data.shipping_options
+}
+
+export async function addShippingMethod(
+  cartId: string,
+  optionId: string
+): Promise<void> {
+  await medusaFetch(`/store/carts/${cartId}/shipping-methods`, {
+    method: "POST",
+    body: JSON.stringify({ option_id: optionId }),
+  })
+}
+
+export async function createPaymentCollection(
+  cartId: string
+): Promise<string> {
+  const data = await medusaFetch<{ payment_collection: { id: string } }>(
+    "/store/payment-collections",
+    { method: "POST", body: JSON.stringify({ cart_id: cartId }) }
+  )
+  return data.payment_collection.id
+}
+
+export async function createPaymentSession(
+  paymentCollectionId: string,
+  providerId: string
+): Promise<PaymentSession> {
+  const data = await medusaFetch<{
+    payment_collection: { payment_sessions: PaymentSession[] }
+  }>(`/store/payment-collections/${paymentCollectionId}/payment-sessions`, {
+    method: "POST",
+    body: JSON.stringify({ provider_id: providerId }),
+  })
+  const session = data.payment_collection.payment_sessions[0]
+  if (!session) {
+    throw new MedusaStoreError("No payment session was created")
+  }
+  return session
+}
+
+export async function completeCart(cartId: string): Promise<Order> {
+  const data = await medusaFetch<{ type: string; order: Order }>(
+    `/store/carts/${cartId}/complete`,
+    { method: "POST" }
+  )
+  if (data.type !== "order" || !data.order) {
+    throw new MedusaStoreError("Cart could not be completed")
+  }
+  return data.order
+}
+
+export async function getOrder(orderId: string): Promise<Order | null> {
+  const data = await medusaFetch<{ order: Order }>(
+    `/store/orders/${orderId}?fields=*`
+  )
+  return data.order ?? null
+}
