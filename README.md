@@ -123,6 +123,8 @@ cd apps/storefront && npm run dev
 
 > **Windows reliability note:** don't run the dev servers with PowerShell `*>` redirection and don't background them in a session that will be killed — orphaned children + dead stdout pipes wedge the servers (see "Interesting problems"). Use `scripts/reset-demo.ps1` instead, which starts both fully detached with file redirection.
 
+> **Cross-platform quick start:** `npm run check:env` verifies both apps' env presence before boot, and `npm run setup` installs deps + seeds the database in one step (see `scripts/check-env.mjs`, `scripts/setup.mjs`). The backend also fails fast at config-load if a required env var is missing.
+
 ### 5. Demo readiness (recommended)
 
 ```powershell
